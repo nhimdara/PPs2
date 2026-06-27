@@ -27,9 +27,14 @@ import VideoPlaylistModal from "./video/VideoPlaylistModal";
 // ─── API ────────────────────────────────────────────────────
 const API_BASE = "http://localhost:5000/api";
 
-async function fetchLessons() {
+async function fetchLessons(major) {
+  // If a major is provided, fetch only that major's lessons
+  const lessonsUrl = major
+    ? `${API_BASE}/lessons/by-major/${encodeURIComponent(major)}`
+    : `${API_BASE}/lessons`;
+
   const [lessonsRes, videosRes] = await Promise.all([
-    fetch(`${API_BASE}/lessons`),
+    fetch(lessonsUrl),
     fetch(`${API_BASE}/videos`),
   ]);
   const lessonsData = await lessonsRes.json();
@@ -705,13 +710,25 @@ const LessonsPage = () => {
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
 
-  // ── Fetch lessons + videos from API ──────────────────────
+  // ── Read user's major from session ───────────────────────
+  const userMajor = (() => {
+    try {
+      const sess = JSON.parse(
+        localStorage.getItem("learnflow_session") || "{}",
+      );
+      return sess.major || null;
+    } catch {
+      return null;
+    }
+  })();
+
+  // ── Fetch lessons + videos from API (filtered by major) ──
   useEffect(() => {
-    fetchLessons()
+    fetchLessons(userMajor)
       .then((data) => setLessons(data))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, []);
+  }, [userMajor]);
   // ─────────────────────────────────────────────────────────
 
   const categories = ["All", ...new Set(lessons.map((l) => l.category))];

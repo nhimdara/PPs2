@@ -105,16 +105,15 @@ const RegisterPage = ({ onAuthSuccess }) => {
         return;
       }
 
-      // ── 2. Also save to localStorage (keeps local session working) ──
+      // ── 2. Also save to localStorage session so ProtectedRoute works ──
       registerMiddleware(fullName, formData.email, formData.password);
 
       setIsLoading(false);
 
-      // ── 3. Show success screen then navigate to login ──
+      // ── 3. Show success then go to major selection (not login) ──
       setDone(true);
       setTimeout(() => {
-        localStorage.removeItem("learnflow_session");
-        navigate("/login", { state: { registrationSuccess: true } });
+        navigate("/select-major");
       }, 1800);
     } catch (err) {
       // ── Network error: fall back to localStorage-only registration ──
@@ -137,8 +136,7 @@ const RegisterPage = ({ onAuthSuccess }) => {
 
       setDone(true);
       setTimeout(() => {
-        localStorage.removeItem("learnflow_session");
-        navigate("/login", { state: { registrationSuccess: true } });
+        navigate("/select-major");
       }, 1800);
     }
   };

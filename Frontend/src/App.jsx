@@ -1,3 +1,4 @@
+// App.js — Complete with major selection for all users
 import React, { useState, useEffect } from "react";
 import {
   BrowserRouter as Router,
@@ -7,16 +8,14 @@ import {
   useNavigate,
 } from "react-router-dom";
 
-// ── Auth Middleware ──
 import {
   getSession,
   loginMiddleware,
-  registerMiddleware,
   logoutMiddleware,
+  updateSessionMajor,
 } from "./auth/authMiddleware";
 import ProtectedRoute from "./components/layout/auth/ProtectedRoute";
 
-// ── Layout ──
 import FontStyle from "./components/layout/ui/FontStyle";
 import GlobalStyles from "./components/layout/ui/GlobalStyles";
 import Navbar from "./components/layout/Navbar";
@@ -24,32 +23,25 @@ import Footer from "./components/layout/Footer";
 import AuthModal from "./components/layout/auth/AuthModal";
 import ScrollToTop from "./components/assets/ScrollToTop";
 
-// ── Client Pages ──
 import HomePage from "./components/pages/HomePage";
 import LessonsPage from "./components/pages/LessonsPage";
 import ProjectsPage from "./components/pages/ProjectsPage";
 import CalendarPage from "./components/pages/CalendarPage";
 import Profile from "./components/pages/Profile/Profile";
-// import MyCourses from "./components/pages/Profile/MyCourses";
 import Certificates from "./components/pages/Profile/Certificates";
-// import Schedule from "./components/pages/Profile/Schedule";
-// import ProgressTracker from "./components/pages/Profile/ProgressTracker";
 import Settings from "./components/pages/Profile/Settings";
-// import Dashboard from "./components/pages/Profile/Dashboard";
 
-// ── Admin Pages ──
 import AdminDashboard from "./components/pages/AdminDashboard";
-//__ Teacher Pages ──
 import TeacherDashboard from "./components/pages/TeacherDashboard";
-// ── Auth Pages ──
-import RegisterPage from "./components/layout/auth/Registerpage";
-import LoginPage from "./components/layout/auth/Loginpage";
+import MajorSelectPage from "./components/pages/MajorSelectPage";
 
-// ── Services ──
+import RegisterPage from "./components/layout/auth/RegisterPage";
+import LoginPage from "./components/layout/auth/LoginPage";
+
 import AIChat from "./components/service/AIChat";
 
 // ─────────────────────────────────────────────────────────────
-//  PageLayout — wraps client pages with Navbar + Footer
+//  PageLayout
 // ─────────────────────────────────────────────────────────────
 const PageLayout = ({
   isAuthenticated,
@@ -70,17 +62,16 @@ const PageLayout = ({
     />
     <main className="flex-grow">{children}</main>
     <Footer />
-    {showAIChat && <AIChat />}
+    {showAIChat && isAuthenticated && <AIChat />}
   </div>
 );
 
 // ─────────────────────────────────────────────────────────────
-//  AppInner — lives inside <Router> so it can use useNavigate
+//  AppInner
 // ─────────────────────────────────────────────────────────────
 const AppInner = () => {
   const navigate = useNavigate();
 
-  // ── Auth state (seeded from session) ──
   const [user, setUser] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -89,11 +80,21 @@ const AppInner = () => {
   // ── Restore session on mount ──
   useEffect(() => {
     const session = getSession();
+
     if (session) {
+      // ALL users (except admin) need major selection if they don't have one
+      if (
+        session.role !== "admin" &&
+        !session.major &&
+        session.needsMajorSelect === true
+      ) {
+        navigate("/select-major", { replace: true });
+        return;
+      }
       setUser(session);
       setIsAuthenticated(true);
     }
-  }, []);
+  }, [navigate]);
 
   // ── Theme ──
   useEffect(() => {
@@ -115,11 +116,6 @@ const AppInner = () => {
 
   // ─── HANDLERS ──────────────────────────────────────────────
 
-  /**
-   * Called by LoginPage / RegisterPage / AuthModal after
-   * the middleware already validated credentials.
-   * Pass the result object from loginMiddleware/registerMiddleware.
-   */
   const handleAuthSuccess = (middlewareResult) => {
     if (!middlewareResult.success) return;
 
@@ -127,9 +123,15 @@ const AppInner = () => {
     setIsAuthenticated(true);
     setIsAuthModalOpen(false);
 
-    // ── ROLE-BASED REDIRECT (supports admin, teacher, client) ──
+    // ALL users (except admin) go to major selection if needed
+    if (middlewareResult.needsMajorSelect) {
+      navigate("/select-major", { replace: true });
+      return;
+    }
+
     navigate(middlewareResult.redirect, { replace: true });
   };
+
   const handleLogout = () => {
     const { redirect } = logoutMiddleware();
     setUser(null);
@@ -139,7 +141,11 @@ const AppInner = () => {
 
   const handleUserUpdate = (updated) => {
     setUser(updated);
-    localStorage.setItem("learnflow_session", JSON.stringify({ ...updated }));
+    const session = getSession();
+    if (session) {
+      const newSession = { ...session, ...updated };
+      localStorage.setItem("learnflow_session", JSON.stringify(newSession));
+    }
   };
 
   const openAuthModal = (mode) => {
@@ -147,7 +153,6 @@ const AppInner = () => {
     setIsAuthModalOpen(true);
   };
 
-  // ── Shared layout props ──
   const layoutProps = {
     isAuthenticated,
     user,
@@ -155,16 +160,12 @@ const AppInner = () => {
     onAuthModalOpen: openAuthModal,
   };
 
-  // ── Resolve initial redirect for "/" ──
   const hasRegistered = !!localStorage.getItem("has_registered");
 
   return (
     <Routes>
-      {/* ───────────────────────────────────────────────────
-          AUTH ROUTES
-      ─────────────────────────────────────────────────── */}
+      {/* ─── AUTH ROUTES ─── */}
 
-      {/* Register — first page for brand-new visitors */}
       <Route
         path="/"
         element={
@@ -175,7 +176,9 @@ const AppInner = () => {
                   ? "/admin/dashboard"
                   : user?.role === "teacher"
                     ? "/teacher/dashboard"
-                    : "/home"
+                    : user?.major
+                      ? "/home"
+                      : "/select-major"
               }
               replace
             />
@@ -188,7 +191,6 @@ const AppInner = () => {
         }
       />
 
-      {/* Login */}
       <Route
         path="/login"
         element={
@@ -199,7 +201,9 @@ const AppInner = () => {
                   ? "/admin/dashboard"
                   : user?.role === "teacher"
                     ? "/teacher/dashboard"
-                    : "/home"
+                    : user?.major
+                      ? "/home"
+                      : "/select-major"
               }
               replace
             />
@@ -212,9 +216,33 @@ const AppInner = () => {
         }
       />
 
-      {/* ───────────────────────────────────────────────────
-          ADMIN ROUTES  (requiredRole="admin")
-      ─────────────────────────────────────────────────── */}
+      {/* Major Selection - For ALL users who need it */}
+      <Route
+        path="/select-major"
+        element={
+          <MajorSelectPage
+            onMajorSelected={(major) => {
+              updateSessionMajor(major);
+              const updatedSession = getSession();
+              if (updatedSession) {
+                setUser(updatedSession);
+                setIsAuthenticated(true);
+              }
+
+              if (updatedSession?.role === "teacher") {
+                navigate("/teacher/dashboard", { replace: true });
+              } else if (updatedSession?.role === "admin") {
+                navigate("/admin/dashboard", { replace: true });
+              } else {
+                navigate("/home", { replace: true });
+              }
+            }}
+          />
+        }
+      />
+
+      {/* ─── PROTECTED ROUTES ─── */}
+
       <Route
         path="/admin/dashboard"
         element={
@@ -223,9 +251,7 @@ const AppInner = () => {
           </ProtectedRoute>
         }
       />
-      {/* ───────────────────────────────────────────────────
-    TEACHER ROUTES  (requiredRole="teacher")
-─────────────────────────────────────────────────── */}
+
       <Route
         path="/teacher/dashboard"
         element={
@@ -235,11 +261,41 @@ const AppInner = () => {
         }
       />
 
-      {/* ───────────────────────────────────────────────────
-          CLIENT / PUBLIC ROUTES  (requiredRole="client" or open)
-      ─────────────────────────────────────────────────── */}
+      <Route
+        path="/profile"
+        element={
+          <ProtectedRoute requiredRole="client">
+            <PageLayout {...layoutProps}>
+              <Profile user={user} onUserUpdate={handleUserUpdate} />
+            </PageLayout>
+          </ProtectedRoute>
+        }
+      />
 
-      {/* Home — public (no login required to browse) */}
+      <Route
+        path="/certificates"
+        element={
+          <ProtectedRoute requiredRole="client">
+            <PageLayout {...layoutProps}>
+              <Certificates user={user} />
+            </PageLayout>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/settings"
+        element={
+          <ProtectedRoute requiredRole="client">
+            <PageLayout {...layoutProps}>
+              <Settings user={user} onLogout={handleLogout} />
+            </PageLayout>
+          </ProtectedRoute>
+        }
+      />
+
+      {/* ─── PUBLIC PAGES ─── */}
+
       <Route
         path="/home"
         element={
@@ -256,55 +312,6 @@ const AppInner = () => {
         }
       />
 
-      {/* Dashboard — client only
-      <Route
-        path="/dashboard"
-        element={
-          <ProtectedRoute requiredRole="client">
-            <PageLayout {...layoutProps}>
-              <Dashboard user={user} />
-            </PageLayout>
-          </ProtectedRoute>
-        }
-      /> */}
-
-      {/* Profile — client only */}
-      <Route
-        path="/profile"
-        element={
-          <ProtectedRoute requiredRole="client">
-            <PageLayout {...layoutProps}>
-              <Profile user={user} onUserUpdate={handleUserUpdate} />
-            </PageLayout>
-          </ProtectedRoute>
-        }
-      />
-
-      {/* Certificates — client only */}
-      <Route
-        path="/certificates"
-        element={
-          <ProtectedRoute requiredRole="client">
-            <PageLayout {...layoutProps}>
-              <Certificates user={user} />
-            </PageLayout>
-          </ProtectedRoute>
-        }
-      />
-
-      {/* Settings — client only */}
-      <Route
-        path="/settings"
-        element={
-          <ProtectedRoute requiredRole="client">
-            <PageLayout {...layoutProps}>
-              <Settings user={user} onLogout={handleLogout} />
-            </PageLayout>
-          </ProtectedRoute>
-        }
-      />
-
-      {/* Public pages (open to everyone) */}
       <Route
         path="/lessons"
         element={
@@ -313,6 +320,7 @@ const AppInner = () => {
           </PageLayout>
         }
       />
+
       <Route
         path="/projects"
         element={
@@ -321,6 +329,7 @@ const AppInner = () => {
           </PageLayout>
         }
       />
+
       <Route
         path="/calendar"
         element={

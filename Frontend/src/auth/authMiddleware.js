@@ -1,33 +1,35 @@
-// ─────────────────────────────────────────────────────────────
-//  authMiddleware.js - UPDATED with TEACHER support
-// ─────────────────────────────────────────────────────────────
-
+// authMiddleware.js — All users must select major with database update
 const USERS_KEY = "learnflow_users";
 const SESSION_KEY = "learnflow_session";
+const USER_MAJOR_KEY = "learnflow_user_major";
 
-// ── Hardcoded accounts (never overridable by registration) ──
+const API_BASE = "http://localhost:5000/api";
+
+// ── Hardcoded admin ──
 const ADMIN_ACCOUNT = {
   id: "admin-001",
   name: "Admin",
   email: "admin@elearning.com",
   password: "Admin@123",
   role: "admin",
+  major: null,
   joinDate: "2024-01-01",
   achievements: ["Super Admin"],
 };
 
-// ── Add TEACHER account ──
+// ── Hardcoded teacher ──
 const TEACHER_ACCOUNT = {
   id: "teacher-001",
   name: "Teacher",
   email: "teacher@elearning.com",
   password: "Teacher@123",
   role: "teacher",
+  major: null,
   joinDate: "2024-01-01",
   achievements: ["Master Teacher"],
 };
 
-// ── Load all client accounts from localStorage ────────────────
+// ── Helpers ──────────────────────────────────────────────────
 function loadClients() {
   try {
     const raw = localStorage.getItem(USERS_KEY);
@@ -43,14 +45,34 @@ function saveClients(users) {
 
 function findUser(email) {
   const e = email.toLowerCase().trim();
-  if (ADMIN_ACCOUNT.email === e) return ADMIN_ACCOUNT;
-  if (TEACHER_ACCOUNT.email === e) return TEACHER_ACCOUNT;
-  return loadClients().find((u) => u.email === e) || null;
+
+  if (ADMIN_ACCOUNT.email === e) {
+    return ADMIN_ACCOUNT;
+  }
+
+  if (TEACHER_ACCOUNT.email === e) {
+    const savedMajor = localStorage.getItem(USER_MAJOR_KEY);
+    return {
+      ...TEACHER_ACCOUNT,
+      major: savedMajor || null,
+    };
+  }
+
+  const clients = loadClients();
+  const found = clients.find((u) => u.email === e);
+  if (found) {
+    const savedMajor = localStorage.getItem(USER_MAJOR_KEY);
+    if (savedMajor && !found.major) {
+      found.major = savedMajor;
+      saveClients(clients);
+    }
+    return found;
+  }
+
+  return null;
 }
 
-// ─────────────────────────────────────────────────────────────
-//  SESSION HELPERS
-// ─────────────────────────────────────────────────────────────
+// ── Session helpers ───────────────────────────────────────────
 export function getSession() {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
@@ -67,46 +89,109 @@ function saveSession(user) {
     token: btoa(safe.email + ":" + Date.now()),
     loginAt: new Date().toISOString(),
   };
+
   localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   return session;
 }
 
 export function clearSession() {
   localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(USER_MAJOR_KEY);
 }
 
-// ─────────────────────────────────────────────────────────────
-//  LOGIN MIDDLEWARE
-// ─────────────────────────────────────────────────────────────
+// ── Update major for ALL users with database sync ──
+export async function updateSessionMajor(major) {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return false;
+
+    const sess = JSON.parse(raw);
+
+    // Update session
+    sess.major = major;
+    sess.needsMajorSelect = false;
+    localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+
+    // Update in stored users list
+    const clients = loadClients();
+    const idx = clients.findIndex((u) => u.email === sess.email);
+    if (idx >= 0) {
+      clients[idx].major = major;
+      saveClients(clients);
+    }
+
+    // Save major for all users
+    localStorage.setItem(USER_MAJOR_KEY, major);
+
+    // 🔥 CRITICAL: Update major in database
+    if (sess.id) {
+      const response = await fetch(`${API_BASE}/users/${sess.id}/major`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ major }),
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        console.error("❌ Failed to update major in database:", error);
+        // Don't fail the whole operation, but log the error
+      } else {
+        console.log("✅ Major updated in database successfully");
+      }
+    }
+
+    return true;
+  } catch (e) {
+    console.error("Error updating major:", e);
+    return false;
+  }
+}
+
+// ── LOGIN ─────────────────────────────────────────────────────
 export function loginMiddleware(email, password) {
   if (!email || !password) {
     return { success: false, error: "Please enter your email and password." };
   }
 
   const user = findUser(email);
-
   if (!user || user.password !== password) {
     return { success: false, error: "Invalid email or password." };
   }
 
-  const session = saveSession(user);
+  // Check if user has a major (ALL users except admin need major)
+  const isAdmin = user.role === "admin";
+  const hasMajor = !!user.major;
+  const needsMajorSelect = !isAdmin && !hasMajor;
 
-  // Role-based redirect
+  // Create session
+  const session = saveSession({
+    ...user,
+    needsMajorSelect: needsMajorSelect,
+  });
+
+  // Determine redirect
   let redirect = "/home";
-  if (user.role === "admin") redirect = "/admin/dashboard";
-  if (user.role === "teacher") redirect = "/teacher/dashboard";
+  if (user.role === "admin") {
+    redirect = "/admin/dashboard";
+  } else if (user.role === "teacher") {
+    redirect = needsMajorSelect ? "/select-major" : "/teacher/dashboard";
+  } else {
+    redirect = needsMajorSelect ? "/select-major" : "/home";
+  }
 
   return {
     success: true,
     user: session,
     role: user.role,
-    redirect: redirect,
+    major: user.major || null,
+    needsMajorSelect: needsMajorSelect,
+    redirect,
   };
 }
 
-// ─────────────────────────────────────────────────────────────
-//  REGISTER MIDDLEWARE — all new accounts are "client"
-// ─────────────────────────────────────────────────────────────
+// ── REGISTER ─────────────────────────────────────────────────
 export function registerMiddleware(name, email, password) {
   if (!name || name.trim().length < 2) {
     return { success: false, error: "Name must be at least 2 characters." };
@@ -123,7 +208,6 @@ export function registerMiddleware(name, email, password) {
 
   const normalizedEmail = email.toLowerCase().trim();
 
-  // Check against admin and teacher emails
   if (
     normalizedEmail === ADMIN_ACCOUNT.email ||
     normalizedEmail === TEACHER_ACCOUNT.email
@@ -145,6 +229,7 @@ export function registerMiddleware(name, email, password) {
     email: normalizedEmail,
     password,
     role: "client",
+    major: null,
     joinDate: new Date().toISOString().split("T")[0],
     achievements: ["New Member"],
     progress: 0,
@@ -156,27 +241,28 @@ export function registerMiddleware(name, email, password) {
   saveClients(clients);
   localStorage.setItem("has_registered", "true");
 
-  const session = saveSession(newUser);
+  const session = saveSession({
+    ...newUser,
+    needsMajorSelect: true,
+  });
 
   return {
     success: true,
     user: session,
     role: "client",
-    redirect: "/home",
+    major: null,
+    needsMajorSelect: true,
+    redirect: "/select-major",
   };
 }
 
-// ─────────────────────────────────────────────────────────────
-//  LOGOUT
-// ─────────────────────────────────────────────────────────────
+// ── LOGOUT ────────────────────────────────────────────────────
 export function logoutMiddleware() {
   clearSession();
   return { redirect: "/login" };
 }
 
-// ─────────────────────────────────────────────────────────────
-//  ROUTE GUARD — used by <ProtectedRoute>
-// ─────────────────────────────────────────────────────────────
+// ── ROUTE GUARD ───────────────────────────────────────────────
 export function routeGuardMiddleware(requiredRole = null) {
   const session = getSession();
 
@@ -186,15 +272,18 @@ export function routeGuardMiddleware(requiredRole = null) {
   }
 
   if (requiredRole && session.role !== requiredRole) {
-    // Redirect based on user's actual role
     let redirect = "/home";
     if (session.role === "admin") redirect = "/admin/dashboard";
     if (session.role === "teacher") redirect = "/teacher/dashboard";
+    return { allowed: false, redirect };
+  }
 
-    return {
-      allowed: false,
-      redirect: redirect,
-    };
+  if (
+    session.role !== "admin" &&
+    !session.major &&
+    session.needsMajorSelect === true
+  ) {
+    return { allowed: true, user: session, needsMajorSelect: true };
   }
 
   return { allowed: true, user: session };

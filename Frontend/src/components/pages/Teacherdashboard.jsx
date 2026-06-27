@@ -1,4 +1,4 @@
-// TeacherDashboard.jsx — FULLY FIXED with cascading dropdowns, working logout, and responsive design
+// TeacherDashboard.jsx — Complete with major filtering
 import React, { useState, useEffect, useCallback } from "react";
 import logo from "./../assets/image/logo.png";
 
@@ -17,7 +17,6 @@ import {
   AlertCircle,
   X,
   LogOut,
-  GraduationCap,
   Search,
   Play,
   Clock,
@@ -55,7 +54,7 @@ function getYouTubeEmbedUrl(videoId) {
 }
 
 // ─────────────────────────────────────────────────────────────
-//  FETCH LESSONS FROM API
+//  FETCH FUNCTIONS
 // ─────────────────────────────────────────────────────────────
 async function fetchLessonsFromAPI() {
   const res = await fetch(`${API_BASE}/lessons`);
@@ -1002,7 +1001,7 @@ const VideoFormModal = ({ isOpen, onClose, onSave, editingVideo, lessons }) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-//  MAIN TEACHER DASHBOARD - WITH CASCADING DROPDOWNS INTEGRATED
+//  MAIN TEACHER DASHBOARD
 // ─────────────────────────────────────────────────────────────
 const TeacherDashboard = ({ user, onLogout }) => {
   const [videos, setVideos] = useState([]);
@@ -1026,11 +1025,14 @@ const TeacherDashboard = ({ user, onLogout }) => {
   const [selectedSemester, setSelectedSemester] = useState("");
   const [selectedSubject, setSelectedSubject] = useState("");
 
+  // ========== TEACHER'S MAJOR from session ==========
+  const teacherMajor = user?.major || null;
+
   const showToast = (message, type = "success") => {
     setToast({ message, type });
   };
 
-  // Load initial data
+  // Load initial data - filter lessons by teacher's major
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -1039,14 +1041,23 @@ const TeacherDashboard = ({ user, onLogout }) => {
         fetchLessonsFromAPI(),
       ]);
       setVideos(videosData);
-      setLessons(lessonsData);
+
+      // Filter lessons by teacher's selected major
+      if (teacherMajor) {
+        const filteredLessons = lessonsData.filter(
+          (lesson) => lesson.major === teacherMajor,
+        );
+        setLessons(filteredLessons);
+      } else {
+        setLessons(lessonsData);
+      }
     } catch (err) {
       console.error("Failed to load data:", err);
       showToast(err.message, "error");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [teacherMajor]);
 
   // ========== 1. Fetch Years on mount ==========
   useEffect(() => {
@@ -1080,6 +1091,8 @@ const TeacherDashboard = ({ user, onLogout }) => {
         const params = new URLSearchParams();
         if (selectedYear) params.append("year_id", selectedYear);
         if (selectedSemester) params.append("semester_id", selectedSemester);
+        // Add major filter for teacher
+        if (teacherMajor) params.append("major", teacherMajor);
 
         if (params.toString()) {
           url += `?${params.toString()}`;
@@ -1105,23 +1118,32 @@ const TeacherDashboard = ({ user, onLogout }) => {
       setSubjects([]);
       setSelectedSubject("");
     }
-  }, [selectedYear, selectedSemester]);
+  }, [selectedYear, selectedSemester, teacherMajor]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  // Stats
+  // Stats - filter videos by teacher's major lessons
+  const teacherLessonIds = lessons.map((l) => String(l.id));
+  const teacherVideos = videos.filter((v) =>
+    teacherLessonIds.includes(String(v.lesson_id)),
+  );
+
   const stats = {
-    totalVideos: videos.length,
-    freeVideos: videos.filter((v) => v.is_free).length,
-    paidVideos: videos.filter((v) => !v.is_free).length,
-    lessonsWithVideo: [...new Set(videos.map((v) => v.lesson_id))].length,
-    totalMinutes: videos.reduce((sum, v) => sum + (v.duration_minutes || 0), 0),
+    totalVideos: teacherVideos.length,
+    freeVideos: teacherVideos.filter((v) => v.is_free).length,
+    paidVideos: teacherVideos.filter((v) => !v.is_free).length,
+    lessonsWithVideo: [...new Set(teacherVideos.map((v) => v.lesson_id))]
+      .length,
+    totalMinutes: teacherVideos.reduce(
+      (sum, v) => sum + (v.duration_minutes || 0),
+      0,
+    ),
   };
 
-  // Filtered videos
-  const filteredVideos = videos.filter((v) => {
+  // Filtered videos - only show teacher's videos
+  const filteredVideos = teacherVideos.filter((v) => {
     const matchLesson =
       filterLesson === "all" || String(v.lesson_id) === String(filterLesson);
     const matchSearch =
@@ -1160,7 +1182,7 @@ const TeacherDashboard = ({ user, onLogout }) => {
   const videosByLesson = filteredLessons
     .map((lesson) => ({
       lesson,
-      videos: videos
+      videos: teacherVideos
         .filter((v) => String(v.lesson_id) === String(lesson.id))
         .sort((a, b) => a.order_index - b.order_index),
     }))
@@ -1376,6 +1398,22 @@ const TeacherDashboard = ({ user, onLogout }) => {
                 </p>
               </div>
             </div>
+            {teacherMajor && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "4px 10px",
+                  background: "rgba(99,102,241,0.15)",
+                  borderRadius: "6px",
+                  fontSize: "11px",
+                  color: "#a5b4fc",
+                  fontWeight: 500,
+                  textAlign: "center",
+                }}
+              >
+                Major: {teacherMajor}
+              </div>
+            )}
           </div>
 
           <nav style={{ flex: 1, padding: "12px 10px" }}>
@@ -1540,6 +1578,18 @@ const TeacherDashboard = ({ user, onLogout }) => {
                 >
                   Manage your lesson videos and track content progress
                 </p>
+                {teacherMajor && (
+                  <p
+                    style={{
+                      margin: "4px 0 0",
+                      color: "#6366f1",
+                      fontSize: "13px",
+                      fontWeight: 500,
+                    }}
+                  >
+                    Teaching: {teacherMajor}
+                  </p>
+                )}
               </div>
 
               {/* Stats grid */}
@@ -1666,7 +1716,7 @@ const TeacherDashboard = ({ user, onLogout }) => {
                     View all →
                   </button>
                 </div>
-                {videos.length === 0 ? (
+                {teacherVideos.length === 0 ? (
                   <div
                     style={{
                       background: "#fff",
@@ -1729,7 +1779,7 @@ const TeacherDashboard = ({ user, onLogout }) => {
                       gap: 14,
                     }}
                   >
-                    {[...videos]
+                    {[...teacherVideos]
                       .reverse()
                       .slice(0, 6)
                       .map((v) => (
@@ -2146,7 +2196,7 @@ const TeacherDashboard = ({ user, onLogout }) => {
                 }}
               >
                 {filteredLessons.map((lesson) => {
-                  const count = videos.filter(
+                  const count = teacherVideos.filter(
                     (v) => String(v.lesson_id) === String(lesson.id),
                   ).length;
                   return (

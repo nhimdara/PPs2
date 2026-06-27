@@ -4,11 +4,107 @@ const bcrypt = require("bcrypt");
 const db = require("./db");
 require("dotenv").config();
 
+// Fix: Correct Anthropic import
+const Anthropic = require("@anthropic-ai/sdk");
+
 const app = express();
 app.use(cors());
 app.use(express.json());
 
-// ── Health check ─────────────────────────────────────────────
+// ===================================================================
+// CONFIGURATION & INITIALIZATION
+// ===================================================================
+
+// Fix: Better API key initialization with error checking
+if (!process.env.ANTHROPIC_API_KEY) {
+  console.error("❌ ANTHROPIC_API_KEY is missing in .env file");
+  console.error("Please add your Anthropic API key to .env file");
+}
+
+// Initialize Anthropic client
+const anthropic = new Anthropic({
+  apiKey: process.env.ANTHROPIC_API_KEY || "dummy-key-for-checking",
+});
+
+// ===================================================================
+// AI CHAT ENDPOINT
+// ===================================================================
+app.post("/api/chat", async (req, res) => {
+  const { messages, system } = req.body;
+
+  if (!messages || !Array.isArray(messages)) {
+    return res.status(400).json({ error: "Messages array is required" });
+  }
+
+  // Check if API key is configured
+  if (
+    !process.env.ANTHROPIC_API_KEY ||
+    process.env.ANTHROPIC_API_KEY === "dummy-key-for-checking"
+  ) {
+    return res.status(500).json({
+      error:
+        "AI service is not configured. Please add ANTHROPIC_API_KEY to .env file",
+      details: "Missing API key configuration",
+    });
+  }
+
+  try {
+    // Format messages for Claude API
+    const formattedMessages = messages.map((msg) => ({
+      role: msg.role,
+      content: msg.content,
+    }));
+
+    // Call Claude API
+    const response = await anthropic.messages.create({
+      model: "claude-3-haiku-20240307",
+      max_tokens: 1024,
+      system:
+        system ||
+        "You are a helpful AI learning assistant for an e-learning platform.",
+      messages: formattedMessages,
+    });
+
+    // Extract the text response
+    const reply = response.content[0].text;
+
+    res.json({
+      success: true,
+      response: reply,
+      content: reply,
+    });
+  } catch (error) {
+    console.error("❌ Anthropic API error:", error.message);
+
+    // Better error handling
+    let errorMessage = "Failed to get AI response";
+    let statusCode = 500;
+
+    if (error.status === 401) {
+      errorMessage = "Invalid Anthropic API key. Please check your .env file.";
+      statusCode = 401;
+    } else if (error.status === 429) {
+      errorMessage = "Rate limit exceeded. Please try again later.";
+      statusCode = 429;
+    } else if (error.status === 500) {
+      errorMessage = "Anthropic service error. Please try again later.";
+      statusCode = 500;
+    } else if (error.message?.includes("API key")) {
+      errorMessage =
+        "API key not configured. Please add ANTHROPIC_API_KEY to .env file";
+      statusCode = 401;
+    }
+
+    res.status(statusCode).json({
+      error: errorMessage,
+      details: error.message,
+    });
+  }
+});
+
+// ===================================================================
+// HEALTH CHECK
+// ===================================================================
 app.get("/api/health", async (req, res) => {
   try {
     const [rows] = await db.query("SELECT COUNT(*) AS total FROM lessons");
@@ -18,13 +114,14 @@ app.get("/api/health", async (req, res) => {
   }
 });
 
-// ── REGISTER — save new user to MySQL ────────────────────────
-// POST /api/register
-// Body: { name, email, password }
+// ===================================================================
+// AUTHENTICATION ENDPOINTS
+// ===================================================================
+
+// REGISTER - save new user to MySQL
 app.post("/api/register", async (req, res) => {
   const { name, email, password } = req.body;
 
-  // ── Basic validation ──
   if (!name || name.trim().length < 2) {
     return res
       .status(400)
@@ -45,7 +142,6 @@ app.post("/api/register", async (req, res) => {
   const normalizedEmail = email.toLowerCase().trim();
 
   try {
-    // ── Check if email already exists ──
     const [existing] = await db.query("SELECT id FROM users WHERE email = ?", [
       normalizedEmail,
     ]);
@@ -55,12 +151,10 @@ app.post("/api/register", async (req, res) => {
         .json({ error: "An account with this email already exists." });
     }
 
-    // ── Hash password ──
     const password_hash = await bcrypt.hash(password, 10);
 
-    // ── Insert into users table ──
     const [result] = await db.query(
-      "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'client')",
+      "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'student')",
       [name.trim(), normalizedEmail, password_hash],
     );
 
@@ -70,7 +164,7 @@ app.post("/api/register", async (req, res) => {
         id: result.insertId,
         name: name.trim(),
         email: normalizedEmail,
-        role: "client",
+        role: "student",
       },
     });
   } catch (err) {
@@ -79,9 +173,7 @@ app.post("/api/register", async (req, res) => {
   }
 });
 
-// ── LOGIN — verify credentials against MySQL ─────────────────
-// POST /api/login
-// Body: { email, password }
+// LOGIN - verify credentials against MySQL
 app.post("/api/login", async (req, res) => {
   const { email, password } = req.body;
 
@@ -95,7 +187,7 @@ app.post("/api/login", async (req, res) => {
 
   try {
     const [rows] = await db.query(
-      "SELECT id, name, email, password_hash, role FROM users WHERE email = ?",
+      "SELECT id, name, email, password_hash, role, major FROM users WHERE email = ?",
       [normalizedEmail],
     );
 
@@ -110,6 +202,11 @@ app.post("/api/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid email or password." });
     }
 
+    // Update last login
+    await db.query("UPDATE users SET last_login = NOW() WHERE id = ?", [
+      user.id,
+    ]);
+
     res.json({
       success: true,
       user: {
@@ -117,6 +214,9 @@ app.post("/api/login", async (req, res) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        major: user.major || null,
+        needsMajorSelect:
+          !user.major && (user.role === "student" || user.role === "teacher"),
       },
     });
   } catch (err) {
@@ -125,11 +225,15 @@ app.post("/api/login", async (req, res) => {
   }
 });
 
-// ── GET all users (admin dashboard) ─────────────────────────
+// ===================================================================
+// USER MANAGEMENT ENDPOINTS
+// ===================================================================
+
+// GET all users (admin dashboard)
 app.get("/api/users", async (req, res) => {
   try {
     const [rows] = await db.query(
-      "SELECT id, name, email, role, created_at AS joinDate FROM users ORDER BY id DESC",
+      "SELECT id, name, email, role, major, created_at AS joinDate, last_login FROM users ORDER BY id DESC",
     );
     res.json(rows);
   } catch (err) {
@@ -138,7 +242,24 @@ app.get("/api/users", async (req, res) => {
   }
 });
 
-// ── DELETE a user ─────────────────────────────────────────────
+// GET user by ID (for session restore)
+app.get("/api/users/:id", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT id, name, email, role, major FROM users WHERE id = ?",
+      [req.params.id],
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    res.json(rows[0]);
+  } catch (err) {
+    console.error("❌ GET /api/users/:id error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE a user
 app.delete("/api/users/:id", async (req, res) => {
   try {
     const [result] = await db.query("DELETE FROM users WHERE id = ?", [
@@ -154,19 +275,82 @@ app.delete("/api/users/:id", async (req, res) => {
   }
 });
 
-// ── GET all lessons ──────────────────────────────────────────
+// UPDATE user's major
+app.put("/api/users/:id/major", async (req, res) => {
+  const { major } = req.body;
+  const ALLOWED = ["ITE", "IT", "Mathematics"];
+  if (!major || !ALLOWED.includes(major)) {
+    return res
+      .status(400)
+      .json({ error: `major must be one of: ${ALLOWED.join(", ")}` });
+  }
+  try {
+    const [result] = await db.query("UPDATE users SET major = ? WHERE id = ?", [
+      major,
+      req.params.id,
+    ]);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    res.json({ success: true, major });
+  } catch (err) {
+    console.error("❌ PUT /api/users/:id/major error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET user profile
+app.get("/api/users/:id/profile", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT id, name, email, role, major, created_at, last_login FROM users WHERE id = ?",
+      [req.params.id],
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    res.json(rows[0]);
+  } catch (err) {
+    console.error("❌ GET /api/users/:id/profile error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// CHECK if user needs major selection
+app.get("/api/users/:id/needs-major-select", async (req, res) => {
+  try {
+    const [rows] = await db.query("SELECT major FROM users WHERE id = ?", [
+      req.params.id,
+    ]);
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "Not found." });
+    }
+    res.json({ needsSelect: rows[0].major === null });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ===================================================================
+// LESSONS ENDPOINTS
+// ===================================================================
+
+// GET all lessons
 app.get("/api/lessons", async (req, res) => {
   try {
-    const sql =
-      "SELECT l.id, l.title, l.description, " +
-      "c.name AS category, " +
-      "s.name AS semester, " +
-      "l.level, l.hours, l.credit, l.rating, l.students, l.color, " +
-      "l.`option` " +
-      "FROM lessons l " +
-      "LEFT JOIN categories c ON c.id = l.category_id " +
-      "LEFT JOIN semesters  s ON s.id = l.semester_id " +
-      "ORDER BY l.id";
+    const sql = `
+      SELECT l.id, l.title, l.description, 
+             c.name AS category, c.id AS category_id,
+             s.name AS semester, s.id AS semester_id,
+             y.name AS year, y.id AS year_id,
+             l.level, l.hours, l.credit, l.rating, l.students, l.color, 
+             l.\`option\`, l.major, l.is_published
+      FROM lessons l 
+      LEFT JOIN categories c ON c.id = l.category_id 
+      LEFT JOIN semesters s ON s.id = l.semester_id 
+      LEFT JOIN years y ON y.id = s.year_id 
+      ORDER BY y.id, s.id, l.id
+    `;
     const [rows] = await db.query(sql);
     res.json(rows);
   } catch (err) {
@@ -175,112 +359,109 @@ app.get("/api/lessons", async (req, res) => {
   }
 });
 
-// ── GET all videos ───────────────────────────────────────────
-app.get("/api/videos", async (req, res) => {
+// GET single lesson with its videos
+app.get("/api/lessons/:id", async (req, res) => {
   try {
-    const [rows] = await db.query(
-      "SELECT id, lesson_id, title, link, " +
-        "duration_minutes, description, is_free, order_index " +
-        "FROM videos ORDER BY lesson_id, order_index",
+    const [lessons] = await db.query(
+      `SELECT l.id, l.title, l.description, 
+              c.name AS category, c.id as category_id,
+              s.name AS semester, s.id as semester_id,
+              y.id as year_id, y.name as year_name,
+              l.level, l.hours, l.credit, l.rating, l.students, l.color, l.\`option\`, l.major
+       FROM lessons l
+       LEFT JOIN categories c ON c.id = l.category_id
+       LEFT JOIN semesters s ON s.id = l.semester_id
+       LEFT JOIN years y ON y.id = s.year_id
+       WHERE l.id = ?`,
+      [req.params.id],
     );
-    res.json(rows);
-  } catch (err) {
-    console.error("❌ /api/videos error:", err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
 
-// ── GET videos for a specific lesson ────────────────────────
-app.get("/api/lessons/:id/videos", async (req, res) => {
-  try {
-    const [rows] = await db.query(
+    if (lessons.length === 0) {
+      return res.status(404).json({ error: "Lesson not found." });
+    }
+
+    const [videos] = await db.query(
       "SELECT * FROM videos WHERE lesson_id = ? ORDER BY order_index",
       [req.params.id],
     );
-    res.json(rows);
+
+    res.json({
+      ...lessons[0],
+      videos,
+    });
   } catch (err) {
+    console.error("❌ GET /api/lessons/:id error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-// ── GET all projects ───────────────────────────────────────
-app.get("/api/projects", async (req, res) => {
+// GET lessons filtered by major
+app.get("/api/lessons/by-major/:major", async (req, res) => {
+  const { major } = req.params;
   try {
-    const [rows] = await db.query("SELECT * FROM projects ORDER BY id DESC");
-
-    // convert tags string to array
-    const projects = rows.map((project) => ({
-      ...project,
-      tags: project.tags ? project.tags.split(", ") : [],
-    }));
-
-    res.json(projects);
-  } catch (err) {
-    console.error("❌ /api/projects error:", err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`✅ Server running on http://localhost:${PORT}`);
-});
-
-// ── GET all years (for dropdowns) ─────────────────────────────
-app.get("/api/years", async (req, res) => {
-  try {
-    const [rows] = await db.query("SELECT id, name FROM years ORDER BY id");
-    res.json(rows);
-  } catch (err) {
-    console.error("❌ /api/years error:", err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── GET semesters by year (for dynamic dropdown) ──────────────
-app.get("/api/years/:yearId/semesters", async (req, res) => {
-  try {
-    const [rows] = await db.query(
-      "SELECT id, name FROM semesters WHERE year_id = ? ORDER BY id",
-      [req.params.yearId],
-    );
-    res.json(rows);
-  } catch (err) {
-    console.error("❌ /api/years/:yearId/semesters error:", err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ── GET all semesters (for dropdowns) ─────────────────────────
-app.get("/api/semesters", async (req, res) => {
-  try {
-    const [rows] = await db.query(`
-      SELECT s.id, s.name, y.name as year_name 
-      FROM semesters s
+    const sql = `
+      SELECT l.id, l.title, l.description,
+             c.name AS category, 
+             s.name AS semester,
+             y.name AS year,
+             l.level, l.hours, l.credit, l.rating, l.students,
+             l.color, l.\`option\`, l.major
+      FROM lessons l
+      LEFT JOIN categories c ON c.id = l.category_id
+      LEFT JOIN semesters s ON s.id = l.semester_id
       LEFT JOIN years y ON y.id = s.year_id
-      ORDER BY y.id, s.id
-    `);
+      WHERE l.major = ? AND l.is_published = 1
+      ORDER BY y.id, s.id, l.id
+    `;
+    const [rows] = await db.query(sql, [major]);
     res.json(rows);
   } catch (err) {
-    console.error("❌ /api/semesters error:", err.message);
+    console.error("❌ /api/lessons/by-major error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-// ── GET all categories (for dropdowns) ────────────────────────
-app.get("/api/categories", async (req, res) => {
+// GET lessons filtered by year/semester
+app.get("/api/lessons/filter", async (req, res) => {
+  const { year_id, semester_id, major } = req.query;
+
+  let sql = `
+    SELECT l.id, l.title, l.description, 
+           c.name AS category, 
+           s.name AS semester,
+           l.level, l.hours, l.credit, l.color, l.\`option\`, l.major
+    FROM lessons l
+    LEFT JOIN categories c ON c.id = l.category_id
+    LEFT JOIN semesters s ON s.id = l.semester_id
+    WHERE 1=1
+  `;
+  const params = [];
+
+  if (semester_id) {
+    sql += " AND l.semester_id = ?";
+    params.push(semester_id);
+  } else if (year_id) {
+    sql += " AND s.year_id = ?";
+    params.push(year_id);
+  }
+
+  if (major && major !== "all") {
+    sql += " AND l.major = ?";
+    params.push(major);
+  }
+
+  sql += " ORDER BY s.id, l.id";
+
   try {
-    const [rows] = await db.query(
-      "SELECT id, name FROM categories ORDER BY name",
-    );
+    const [rows] = await db.query(sql, params);
     res.json(rows);
   } catch (err) {
-    console.error("❌ /api/categories error:", err.message);
+    console.error("❌ /api/lessons/filter error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-// ── CREATE a new lesson (with year, semester, category) ───────
+// CREATE a new lesson
 app.post("/api/lessons", async (req, res) => {
   const {
     title,
@@ -292,9 +473,9 @@ app.post("/api/lessons", async (req, res) => {
     credit,
     color,
     option,
+    major,
   } = req.body;
 
-  // Validation
   if (!title || title.trim().length < 3) {
     return res
       .status(400)
@@ -307,8 +488,8 @@ app.post("/api/lessons", async (req, res) => {
   try {
     const [result] = await db.query(
       `INSERT INTO lessons 
-       (title, description, category_id, semester_id, level, hours, credit, color, \`option\`) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (title, description, category_id, semester_id, level, hours, credit, color, \`option\`, major) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         title.trim(),
         description || null,
@@ -319,15 +500,15 @@ app.post("/api/lessons", async (req, res) => {
         credit || 0,
         color || "#6366f1",
         option || null,
+        major || "ITE",
       ],
     );
 
-    // Fetch the newly created lesson with category and semester info
     const [newLesson] = await db.query(
       `SELECT l.id, l.title, l.description, 
               c.name AS category, 
               s.name AS semester,
-              l.level, l.hours, l.credit, l.color, l.\`option\`
+              l.level, l.hours, l.credit, l.color, l.\`option\`, l.major
        FROM lessons l
        LEFT JOIN categories c ON c.id = l.category_id
        LEFT JOIN semesters s ON s.id = l.semester_id
@@ -347,7 +528,7 @@ app.post("/api/lessons", async (req, res) => {
   }
 });
 
-// ── UPDATE a lesson ───────────────────────────────────────────
+// UPDATE a lesson
 app.put("/api/lessons/:id", async (req, res) => {
   const {
     title,
@@ -359,13 +540,14 @@ app.put("/api/lessons/:id", async (req, res) => {
     credit,
     color,
     option,
+    major,
   } = req.body;
 
   try {
     const [result] = await db.query(
       `UPDATE lessons SET 
         title = ?, description = ?, category_id = ?, semester_id = ?,
-        level = ?, hours = ?, credit = ?, color = ?, \`option\` = ?
+        level = ?, hours = ?, credit = ?, color = ?, \`option\` = ?, major = ?
        WHERE id = ?`,
       [
         title.trim(),
@@ -377,6 +559,7 @@ app.put("/api/lessons/:id", async (req, res) => {
         credit || 0,
         color || null,
         option || null,
+        major || null,
         req.params.id,
       ],
     );
@@ -392,21 +575,18 @@ app.put("/api/lessons/:id", async (req, res) => {
   }
 });
 
-// ── DELETE a lesson ───────────────────────────────────────────
+// DELETE a lesson
 app.delete("/api/lessons/:id", async (req, res) => {
   try {
-    // First check if lesson has any videos
     const [videos] = await db.query(
       "SELECT COUNT(*) as count FROM videos WHERE lesson_id = ?",
       [req.params.id],
     );
     if (videos[0].count > 0) {
-      return res
-        .status(400)
-        .json({
-          error:
-            "Cannot delete lesson with existing videos. Delete videos first.",
-        });
+      return res.status(400).json({
+        error:
+          "Cannot delete lesson with existing videos. Delete videos first.",
+      });
     }
 
     const [result] = await db.query("DELETE FROM lessons WHERE id = ?", [
@@ -422,7 +602,37 @@ app.delete("/api/lessons/:id", async (req, res) => {
   }
 });
 
-// ── CREATE a video (for TeacherDashboard) ─────────────────────
+// ===================================================================
+// VIDEOS ENDPOINTS
+// ===================================================================
+
+// GET all videos
+app.get("/api/videos", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT id, lesson_id, title, link, thumbnail, duration_minutes, view_count, description, is_free, order_index FROM videos ORDER BY lesson_id, order_index",
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ /api/videos error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET videos for a specific lesson
+app.get("/api/lessons/:id/videos", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT * FROM videos WHERE lesson_id = ? ORDER BY order_index",
+      [req.params.id],
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// CREATE a new video
 app.post("/api/videos", async (req, res) => {
   const {
     lesson_id,
@@ -434,7 +644,6 @@ app.post("/api/videos", async (req, res) => {
     order_index,
   } = req.body;
 
-  // Validation
   if (!lesson_id) {
     return res.status(400).json({ error: "Lesson ID is required." });
   }
@@ -444,7 +653,7 @@ app.post("/api/videos", async (req, res) => {
       .json({ error: "Title must be at least 3 characters." });
   }
   if (!link || !link.trim()) {
-    return res.status(400).json({ error: "YouTube URL is required." });
+    return res.status(400).json({ error: "Video URL is required." });
   }
 
   try {
@@ -478,7 +687,7 @@ app.post("/api/videos", async (req, res) => {
   }
 });
 
-// ── UPDATE a video ───────────────────────────────────────────
+// UPDATE a video
 app.put("/api/videos/:id", async (req, res) => {
   const {
     lesson_id,
@@ -519,10 +728,10 @@ app.put("/api/videos/:id", async (req, res) => {
   }
 });
 
-// ── DELETE a video ───────────────────────────────────────────
+// DELETE a video
 app.delete("/api/videos/:id", async (req, res) => {
   try {
-    // First delete any video progress records
+    // Delete related video progress first
     await db.query("DELETE FROM video_progress WHERE video_id = ?", [
       req.params.id,
     ]);
@@ -540,75 +749,303 @@ app.delete("/api/videos/:id", async (req, res) => {
   }
 });
 
-// ── GET lesson with its videos (detailed view) ───────────────
-app.get("/api/lessons/:id", async (req, res) => {
+// ===================================================================
+// ENROLLMENTS & PROGRESS ENDPOINTS
+// ===================================================================
+
+// Enroll user in a lesson
+app.post("/api/enroll", async (req, res) => {
+  const { user_id, lesson_id } = req.body;
+
+  if (!user_id || !lesson_id) {
+    return res
+      .status(400)
+      .json({ error: "User ID and Lesson ID are required." });
+  }
+
   try {
-    // Get lesson details
-    const [lessons] = await db.query(
-      `SELECT l.id, l.title, l.description, 
-              c.name AS category, c.id as category_id,
-              s.name AS semester, s.id as semester_id,
-              y.id as year_id, y.name as year_name,
-              l.level, l.hours, l.credit, l.color, l.\`option\`
-       FROM lessons l
-       LEFT JOIN categories c ON c.id = l.category_id
-       LEFT JOIN semesters s ON s.id = l.semester_id
-       LEFT JOIN years y ON y.id = s.year_id
-       WHERE l.id = ?`,
-      [req.params.id],
+    // Check if already enrolled
+    const [existing] = await db.query(
+      "SELECT id FROM enrollments WHERE user_id = ? AND lesson_id = ?",
+      [user_id, lesson_id],
     );
 
-    if (lessons.length === 0) {
-      return res.status(404).json({ error: "Lesson not found." });
+    if (existing.length > 0) {
+      return res
+        .status(409)
+        .json({ error: "Already enrolled in this lesson." });
     }
 
-    // Get videos for this lesson
-    const [videos] = await db.query(
-      "SELECT * FROM videos WHERE lesson_id = ? ORDER BY order_index",
-      [req.params.id],
+    const [result] = await db.query(
+      "INSERT INTO enrollments (user_id, lesson_id, enrolled_at, last_accessed) VALUES (?, ?, NOW(), NOW())",
+      [user_id, lesson_id],
     );
 
-    res.json({
-      ...lessons[0],
-      videos,
+    // Update lesson student count
+    await db.query("UPDATE lessons SET students = students + 1 WHERE id = ?", [
+      lesson_id,
+    ]);
+
+    res.status(201).json({
+      success: true,
+      enrollment_id: result.insertId,
     });
   } catch (err) {
-    console.error("❌ GET /api/lessons/:id error:", err.message);
+    console.error("❌ POST /api/enroll error:", err.message);
+    res.status(500).json({ error: "Failed to enroll." });
+  }
+});
+
+// Get user's enrolled lessons
+app.get("/api/users/:id/enrollments", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      `SELECT e.*, l.title, l.major, l.color, l.credit
+       FROM enrollments e
+       JOIN lessons l ON l.id = e.lesson_id
+       WHERE e.user_id = ?
+       ORDER BY e.enrolled_at DESC`,
+      [req.params.id],
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ GET /api/users/:id/enrollments error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-// ── GET lessons filtered by year/semester ─────────────────────
-app.get("/api/lessons/filter", async (req, res) => {
-  const { year_id, semester_id } = req.query;
+// Update video progress
+app.post("/api/video-progress", async (req, res) => {
+  const { user_id, video_id, watched_seconds, completed } = req.body;
 
-  let sql = `
-    SELECT l.id, l.title, l.description, 
-           c.name AS category, 
-           s.name AS semester,
-           l.level, l.hours, l.credit, l.color, l.\`option\`
-    FROM lessons l
-    LEFT JOIN categories c ON c.id = l.category_id
-    LEFT JOIN semesters s ON s.id = l.semester_id
-    WHERE 1=1
-  `;
-  const params = [];
-
-  if (semester_id) {
-    sql += " AND l.semester_id = ?";
-    params.push(semester_id);
-  } else if (year_id) {
-    sql += " AND s.year_id = ?";
-    params.push(year_id);
+  if (!user_id || !video_id) {
+    return res
+      .status(400)
+      .json({ error: "User ID and Video ID are required." });
   }
 
-  sql += " ORDER BY s.id, l.id";
-
   try {
-    const [rows] = await db.query(sql, params);
+    const [result] = await db.query(
+      `INSERT INTO video_progress (user_id, video_id, watched_seconds, completed, last_watched)
+       VALUES (?, ?, ?, ?, NOW())
+       ON DUPLICATE KEY UPDATE
+         watched_seconds = GREATEST(watched_seconds, VALUES(watched_seconds)),
+         completed = IF(watched_seconds >= (SELECT duration_minutes * 60 FROM videos WHERE id = VALUES(video_id)), 1, completed),
+         last_watched = NOW()`,
+      [user_id, video_id, watched_seconds || 0, completed ? 1 : 0],
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("❌ POST /api/video-progress error:", err.message);
+    res.status(500).json({ error: "Failed to update progress." });
+  }
+});
+
+// Get user's video progress for a lesson
+app.get("/api/users/:user_id/lessons/:lesson_id/progress", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      `SELECT v.id, v.title, v.duration_minutes, vp.watched_seconds, vp.completed
+       FROM videos v
+       LEFT JOIN video_progress vp ON vp.video_id = v.id AND vp.user_id = ?
+       WHERE v.lesson_id = ?
+       ORDER BY v.order_index`,
+      [req.params.user_id, req.params.lesson_id],
+    );
     res.json(rows);
   } catch (err) {
-    console.error("❌ /api/lessons/filter error:", err.message);
+    console.error(
+      "❌ GET /api/users/:user_id/lessons/:lesson_id/progress error:",
+      err.message,
+    );
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ===================================================================
+// PROJECTS ENDPOINTS
+// ===================================================================
+
+// GET all projects
+app.get("/api/projects", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT * FROM projects WHERE is_active = 1 ORDER BY featured DESC, id DESC",
+    );
+
+    const projects = rows.map((project) => ({
+      ...project,
+      tags: project.tags ? project.tags.split(", ") : [],
+    }));
+
+    res.json(projects);
+  } catch (err) {
+    console.error("❌ /api/projects error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET single project
+app.get("/api/projects/:id", async (req, res) => {
+  try {
+    const [rows] = await db.query("SELECT * FROM projects WHERE id = ?", [
+      req.params.id,
+    ]);
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "Project not found." });
+    }
+    // Increment view count
+    await db.query(
+      "UPDATE projects SET view_count = view_count + 1 WHERE id = ?",
+      [req.params.id],
+    );
+    res.json(rows[0]);
+  } catch (err) {
+    console.error("❌ GET /api/projects/:id error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ===================================================================
+// REFERENCE DATA ENDPOINTS
+// ===================================================================
+
+// GET all years
+app.get("/api/years", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT id, name FROM years ORDER BY display_order, id",
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ /api/years error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET semesters by year
+app.get("/api/years/:yearId/semesters", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT id, name, semester_number FROM semesters WHERE year_id = ? ORDER BY semester_number, id",
+      [req.params.yearId],
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ /api/years/:yearId/semesters error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET all semesters
+app.get("/api/semesters", async (req, res) => {
+  try {
+    const [rows] = await db.query(`
+      SELECT s.id, s.name, s.semester_number, y.name as year_name, y.id as year_id
+      FROM semesters s
+      LEFT JOIN years y ON y.id = s.year_id
+      ORDER BY y.display_order, y.id, s.semester_number, s.id
+    `);
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ /api/semesters error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET all categories
+app.get("/api/categories", async (req, res) => {
+  try {
+    const [rows] = await db.query(
+      "SELECT id, name, slug, icon FROM categories WHERE is_active = 1 ORDER BY name",
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ /api/categories error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ===================================================================
+// STATISTICS & DASHBOARD ENDPOINTS
+// ===================================================================
+
+// Get dashboard statistics
+app.get("/api/stats", async (req, res) => {
+  try {
+    const [totalUsers] = await db.query(
+      "SELECT COUNT(*) as count FROM users WHERE role = 'student'",
+    );
+    const [totalLessons] = await db.query(
+      "SELECT COUNT(*) as count FROM lessons WHERE is_published = 1",
+    );
+    const [totalVideos] = await db.query(
+      "SELECT COUNT(*) as count FROM videos",
+    );
+    const [totalEnrollments] = await db.query(
+      "SELECT COUNT(*) as count FROM enrollments",
+    );
+    const [avgRating] = await db.query(
+      "SELECT AVG(rating) as avg FROM lessons WHERE rating > 0",
+    );
+
+    res.json({
+      totalStudents: totalUsers[0].count,
+      totalLessons: totalLessons[0].count,
+      totalVideos: totalVideos[0].count,
+      totalEnrollments: totalEnrollments[0].count,
+      averageRating: parseFloat(avgRating[0].avg || 0).toFixed(1),
+    });
+  } catch (err) {
+    console.error("❌ /api/stats error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get top rated lessons
+app.get("/api/top-rated", async (req, res) => {
+  const { limit = 6 } = req.query;
+  try {
+    const [rows] = await db.query(
+      `SELECT id, title, major, rating, students, color 
+       FROM lessons 
+       WHERE is_published = 1 AND rating > 0 
+       ORDER BY rating DESC, students DESC 
+       LIMIT ?`,
+      [parseInt(limit)],
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ /api/top-rated error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ===================================================================
+// ERROR HANDLING MIDDLEWARE
+// ===================================================================
+app.use((err, req, res, next) => {
+  console.error("❌ Unhandled error:", err);
+  res.status(500).json({ error: "Internal server error" });
+});
+
+// ===================================================================
+// START SERVER
+// ===================================================================
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => {
+  console.log(`✅ Server running on http://localhost:${PORT}`);
+  console.log(`📡 API URL: http://localhost:${PORT}/api`);
+  console.log(`📖 API Documentation: http://localhost:${PORT}/api/health`);
+
+  // Debug check for API key
+  if (!process.env.ANTHROPIC_API_KEY) {
+    console.error("❌ WARNING: ANTHROPIC_API_KEY is not set in .env file");
+    console.error(
+      "   AI chat feature will not work until you add your API key",
+    );
+  } else {
+    console.log("✅ Anthropic API key is configured");
   }
 });

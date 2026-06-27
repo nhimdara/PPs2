@@ -25,6 +25,8 @@ You help students with:
 
 Keep responses concise, friendly, and helpful. Use emojis sparingly. If a question is outside your scope, guide the student to the appropriate resource.`;
 
+const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api/chat";
+
 const AIChat = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
@@ -78,11 +80,10 @@ const AIChat = () => {
     apiMessages.push({ role: "user", content: userMessage });
 
     try {
-      const response = await fetch("http://localhost:3001/api/chat", {
+      const response = await fetch(`${API_BASE}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          // Remove model parameter - backend handles it
           max_tokens: 1000,
           system: SYSTEM_PROMPT,
           messages: apiMessages,
@@ -98,7 +99,7 @@ const AIChat = () => {
       const data = await response.json();
       console.log("Frontend received:", data);
 
-      // Handle Anthropic response format
+      // Handle response format
       let text = "Sorry, I couldn't generate a response.";
 
       if (data.content && Array.isArray(data.content)) {
@@ -134,7 +135,6 @@ const AIChat = () => {
     setIsLoading(true);
 
     try {
-      // Pass full chat history so AI has conversation context
       const response = await getAIResponse(input, updatedMessages);
       const botMessage = {
         id: updatedMessages.length + 1,

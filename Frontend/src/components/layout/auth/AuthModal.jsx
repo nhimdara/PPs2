@@ -62,14 +62,41 @@ const AuthModal = ({ isOpen, onClose, isLogin, setIsLogin, onAuthSuccess }) => {
     }
 
     try {
-      // Use real auth middleware (same as LoginPage / RegisterPage)
-      const result = isLogin
-        ? loginMiddleware(formData.email.trim(), formData.password)
-        : registerMiddleware(
-            formData.name.trim(),
-            formData.email.trim(),
-            formData.password,
-          );
+      let result;
+
+      if (isLogin) {
+        // Login: use localStorage middleware (works with both admin and DB users)
+        result = loginMiddleware(formData.email.trim(), formData.password);
+      } else {
+        // Register: hit the backend API first, then sync localStorage
+        try {
+          const res = await fetch("http://localhost:5000/api/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: formData.name.trim(),
+              email: formData.email.trim(),
+              password: formData.password,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            setAuthError(
+              data.error || "Registration failed. Please try again.",
+            );
+            setIsLoading(false);
+            return;
+          }
+        } catch (_networkErr) {
+          // API unreachable — fall through to localStorage-only
+        }
+        // Always sync to localStorage session
+        result = registerMiddleware(
+          formData.name.trim(),
+          formData.email.trim(),
+          formData.password,
+        );
+      }
 
       if (!result.success) {
         setAuthError(result.error || "Authentication failed.");
