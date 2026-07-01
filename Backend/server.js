@@ -11,6 +11,71 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+const ALLOWED_MAJORS = ["ITE", "IT", "Mathematics"];
+const EMAIL_DOMAIN = "elearning.com";
+
+function clampAcademicYear(value) {
+  const year = Number.parseInt(value, 10);
+  if (Number.isNaN(year)) return 1;
+  return Math.min(4, Math.max(1, year));
+}
+
+function getCurrentAcademicYear(startYear) {
+  const start = Number.parseInt(startYear, 10);
+  if (Number.isNaN(start)) return 1;
+  return clampAcademicYear(new Date().getFullYear() - start + 1);
+}
+
+function normalizeStudentEmailName(name) {
+  return String(name || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 32);
+}
+
+function buildStudentEmail(name, startYear, endYear) {
+  const base = normalizeStudentEmailName(name);
+  const start = String(startYear).slice(-2);
+  const end = String(endYear).slice(-2);
+  return `${base}.${end}${start}@${EMAIL_DOMAIN}`;
+}
+
+function buildStaffEmail(name, role) {
+  const base = normalizeStudentEmailName(name);
+  return `${base}.${role}@${EMAIL_DOMAIN}`;
+}
+
+async function ensureStudentYearColumns() {
+  try {
+    const [columns] = await db.query(
+      `SELECT COLUMN_NAME
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'users'
+         AND COLUMN_NAME IN ('start_year', 'end_year', 'academic_year')`,
+    );
+    const existing = new Set(columns.map((column) => column.COLUMN_NAME));
+    const alters = [];
+    if (!existing.has("start_year")) {
+      alters.push("ADD COLUMN start_year INT NULL");
+    }
+    if (!existing.has("end_year")) {
+      alters.push("ADD COLUMN end_year INT NULL");
+    }
+    if (!existing.has("academic_year")) {
+      alters.push("ADD COLUMN academic_year TINYINT NULL");
+    }
+    if (alters.length > 0) {
+      await db.query(`ALTER TABLE users ${alters.join(", ")}`);
+      console.log("✅ Student year columns are ready");
+    }
+  } catch (err) {
+    console.error("❌ Could not verify student year columns:", err.message);
+  }
+}
+
 // ===================================================================
 // CONFIGURATION & INITIALIZATION
 // ===================================================================
@@ -187,7 +252,9 @@ app.post("/api/login", async (req, res) => {
 
   try {
     const [rows] = await db.query(
-      "SELECT id, name, email, password_hash, role, major FROM users WHERE email = ?",
+      `SELECT id, name, email, password_hash, role, major,
+              start_year, end_year, academic_year
+       FROM users WHERE email = ?`,
       [normalizedEmail],
     );
 
@@ -215,6 +282,11 @@ app.post("/api/login", async (req, res) => {
         email: user.email,
         role: user.role,
         major: user.major || null,
+        startYear: user.start_year || null,
+        endYear: user.end_year || null,
+        academicYear:
+          user.academic_year ||
+          (user.start_year ? getCurrentAcademicYear(user.start_year) : null),
         needsMajorSelect:
           !user.major && (user.role === "student" || user.role === "teacher"),
       },
@@ -233,7 +305,13 @@ app.post("/api/login", async (req, res) => {
 app.get("/api/users", async (req, res) => {
   try {
     const [rows] = await db.query(
-      "SELECT id, name, email, role, major, created_at AS joinDate, last_login FROM users ORDER BY id DESC",
+      `SELECT id, name, email, role, major,
+              start_year AS startYear,
+              end_year AS endYear,
+              academic_year AS academicYear,
+              created_at AS joinDate,
+              last_login
+       FROM users ORDER BY id DESC`,
     );
     res.json(rows);
   } catch (err) {
@@ -246,7 +324,11 @@ app.get("/api/users", async (req, res) => {
 app.get("/api/users/:id", async (req, res) => {
   try {
     const [rows] = await db.query(
-      "SELECT id, name, email, role, major FROM users WHERE id = ?",
+      `SELECT id, name, email, role, major,
+              start_year AS startYear,
+              end_year AS endYear,
+              academic_year AS academicYear
+       FROM users WHERE id = ?`,
       [req.params.id],
     );
     if (rows.length === 0) {
@@ -255,6 +337,201 @@ app.get("/api/users/:id", async (req, res) => {
     res.json(rows[0]);
   } catch (err) {
     console.error("❌ GET /api/users/:id error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// CREATE a student account from the admin dashboard
+app.post("/api/users/students", async (req, res) => {
+  const {
+    name,
+    password,
+    major,
+    startYear,
+    endYear,
+    academicYear,
+    email,
+  } = req.body;
+
+  const cleanName = String(name || "").trim();
+  const cleanMajor = major || "ITE";
+  const parsedStartYear = Number.parseInt(startYear, 10);
+  const parsedEndYear = Number.parseInt(endYear, 10);
+  const cleanPassword = password || "Student@123";
+
+  if (cleanName.length < 2) {
+    return res
+      .status(400)
+      .json({ error: "Student name must be at least 2 characters." });
+  }
+  if (!ALLOWED_MAJORS.includes(cleanMajor)) {
+    return res
+      .status(400)
+      .json({ error: `major must be one of: ${ALLOWED_MAJORS.join(", ")}` });
+  }
+  if (
+    Number.isNaN(parsedStartYear) ||
+    Number.isNaN(parsedEndYear) ||
+    parsedEndYear <= parsedStartYear
+  ) {
+    return res.status(400).json({
+      error: "Start year and end year are required, and end year must be later.",
+    });
+  }
+  if (cleanPassword.length < 6) {
+    return res
+      .status(400)
+      .json({ error: "Password must be at least 6 characters." });
+  }
+
+  const generatedEmail = (
+    email || buildStudentEmail(cleanName, parsedStartYear, parsedEndYear)
+  )
+    .toLowerCase()
+    .trim();
+  const selectedAcademicYear =
+    academicYear || getCurrentAcademicYear(parsedStartYear);
+
+  try {
+    const [existing] = await db.query("SELECT id FROM users WHERE email = ?", [
+      generatedEmail,
+    ]);
+    if (existing.length > 0) {
+      return res
+        .status(409)
+        .json({ error: "A student with this generated email already exists." });
+    }
+
+    const password_hash = await bcrypt.hash(cleanPassword, 10);
+    const [result] = await db.query(
+      `INSERT INTO users
+       (name, email, password_hash, role, major, start_year, end_year, academic_year)
+       VALUES (?, ?, ?, 'student', ?, ?, ?, ?)`,
+      [
+        cleanName,
+        generatedEmail,
+        password_hash,
+        cleanMajor,
+        parsedStartYear,
+        parsedEndYear,
+        clampAcademicYear(selectedAcademicYear),
+      ],
+    );
+
+    res.status(201).json({
+      success: true,
+      user: {
+        id: result.insertId,
+        name: cleanName,
+        email: generatedEmail,
+        role: "student",
+        major: cleanMajor,
+        startYear: parsedStartYear,
+        endYear: parsedEndYear,
+        academicYear: clampAcademicYear(selectedAcademicYear),
+      },
+      temporaryPassword: cleanPassword,
+    });
+  } catch (err) {
+    console.error("❌ POST /api/users/students error:", err.message);
+    res.status(500).json({ error: "Failed to create student account." });
+  }
+});
+
+// CREATE a teacher account from the admin dashboard
+app.post("/api/users/teachers", async (req, res) => {
+  const { name, password, major, email } = req.body;
+
+  const cleanName = String(name || "").trim();
+  const cleanMajor = major || "ITE";
+  const cleanPassword = password || "Teacher@123";
+
+  if (cleanName.length < 2) {
+    return res
+      .status(400)
+      .json({ error: "Teacher name must be at least 2 characters." });
+  }
+  if (!ALLOWED_MAJORS.includes(cleanMajor)) {
+    return res
+      .status(400)
+      .json({ error: `major must be one of: ${ALLOWED_MAJORS.join(", ")}` });
+  }
+  if (cleanPassword.length < 6) {
+    return res
+      .status(400)
+      .json({ error: "Password must be at least 6 characters." });
+  }
+
+  const generatedEmail = (email || buildStaffEmail(cleanName, "teacher"))
+    .toLowerCase()
+    .trim();
+
+  try {
+    const [existing] = await db.query("SELECT id FROM users WHERE email = ?", [
+      generatedEmail,
+    ]);
+    if (existing.length > 0) {
+      return res
+        .status(409)
+        .json({ error: "A teacher with this generated email already exists." });
+    }
+
+    const password_hash = await bcrypt.hash(cleanPassword, 10);
+    const [result] = await db.query(
+      `INSERT INTO users (name, email, password_hash, role, major)
+       VALUES (?, ?, ?, 'teacher', ?)`,
+      [cleanName, generatedEmail, password_hash, cleanMajor],
+    );
+
+    res.status(201).json({
+      success: true,
+      user: {
+        id: result.insertId,
+        name: cleanName,
+        email: generatedEmail,
+        role: "teacher",
+        major: cleanMajor,
+      },
+      temporaryPassword: cleanPassword,
+    });
+  } catch (err) {
+    console.error("❌ POST /api/users/teachers error:", err.message);
+    res.status(500).json({ error: "Failed to create teacher account." });
+  }
+});
+
+// UPDATE a student account's academic details
+app.put("/api/users/:id/student-profile", async (req, res) => {
+  const { major, startYear, endYear, academicYear } = req.body;
+
+  if (major && !ALLOWED_MAJORS.includes(major)) {
+    return res
+      .status(400)
+      .json({ error: `major must be one of: ${ALLOWED_MAJORS.join(", ")}` });
+  }
+
+  try {
+    const [result] = await db.query(
+      `UPDATE users SET
+         major = COALESCE(?, major),
+         start_year = COALESCE(?, start_year),
+         end_year = COALESCE(?, end_year),
+         academic_year = COALESCE(?, academic_year)
+       WHERE id = ?`,
+      [
+        major || null,
+        startYear || null,
+        endYear || null,
+        academicYear ? clampAcademicYear(academicYear) : null,
+        req.params.id,
+      ],
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    res.json({ success: true });
+  } catch (err) {
+    console.error("❌ PUT /api/users/:id/student-profile error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -278,11 +555,10 @@ app.delete("/api/users/:id", async (req, res) => {
 // UPDATE user's major
 app.put("/api/users/:id/major", async (req, res) => {
   const { major } = req.body;
-  const ALLOWED = ["ITE", "IT", "Mathematics"];
-  if (!major || !ALLOWED.includes(major)) {
+  if (!major || !ALLOWED_MAJORS.includes(major)) {
     return res
       .status(400)
-      .json({ error: `major must be one of: ${ALLOWED.join(", ")}` });
+      .json({ error: `major must be one of: ${ALLOWED_MAJORS.join(", ")}` });
   }
   try {
     const [result] = await db.query("UPDATE users SET major = ? WHERE id = ?", [
@@ -303,7 +579,12 @@ app.put("/api/users/:id/major", async (req, res) => {
 app.get("/api/users/:id/profile", async (req, res) => {
   try {
     const [rows] = await db.query(
-      "SELECT id, name, email, role, major, created_at, last_login FROM users WHERE id = ?",
+      `SELECT id, name, email, role, major,
+              start_year AS startYear,
+              end_year AS endYear,
+              academic_year AS academicYear,
+              created_at, last_login
+       FROM users WHERE id = ?`,
       [req.params.id],
     );
     if (rows.length === 0) {
@@ -359,6 +640,54 @@ app.get("/api/lessons", async (req, res) => {
   }
 });
 
+// GET lessons filtered by year/semester
+// Keep this before /api/lessons/:id so "filter" is not treated as an id.
+app.get("/api/lessons/filter", async (req, res) => {
+  const { year_id, semester_id, major, include_unpublished } = req.query;
+
+  let sql = `
+    SELECT l.id, l.title, l.description, 
+           c.name AS category, c.id AS category_id,
+           s.name AS semester, s.id AS semester_id,
+           y.name AS year, y.id AS year_id,
+           l.level, l.hours, l.credit, l.rating, l.students,
+           l.color, l.\`option\`, l.major, l.is_published
+    FROM lessons l
+    LEFT JOIN categories c ON c.id = l.category_id
+    LEFT JOIN semesters s ON s.id = l.semester_id
+    LEFT JOIN years y ON y.id = s.year_id
+    WHERE 1=1
+  `;
+  const params = [];
+
+  if (include_unpublished !== "1") {
+    sql += " AND l.is_published = 1";
+  }
+
+  if (semester_id) {
+    sql += " AND l.semester_id = ?";
+    params.push(semester_id);
+  } else if (year_id) {
+    sql += " AND s.year_id = ?";
+    params.push(year_id);
+  }
+
+  if (major && major !== "all") {
+    sql += " AND l.major = ?";
+    params.push(major);
+  }
+
+  sql += " ORDER BY y.id, s.id, l.id";
+
+  try {
+    const [rows] = await db.query(sql, params);
+    res.json(rows);
+  } catch (err) {
+    console.error("❌ /api/lessons/filter error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // GET single lesson with its videos
 app.get("/api/lessons/:id", async (req, res) => {
   try {
@@ -398,22 +727,28 @@ app.get("/api/lessons/:id", async (req, res) => {
 // GET lessons filtered by major
 app.get("/api/lessons/by-major/:major", async (req, res) => {
   const { major } = req.params;
+  const { year_id } = req.query;
   try {
-    const sql = `
+    let sql = `
       SELECT l.id, l.title, l.description,
              c.name AS category, 
-             s.name AS semester,
-             y.name AS year,
+             s.name AS semester, s.id AS semester_id,
+             y.name AS year, y.id AS year_id,
              l.level, l.hours, l.credit, l.rating, l.students,
-             l.color, l.\`option\`, l.major
+             l.color, l.\`option\`, l.major, l.is_published
       FROM lessons l
       LEFT JOIN categories c ON c.id = l.category_id
       LEFT JOIN semesters s ON s.id = l.semester_id
       LEFT JOIN years y ON y.id = s.year_id
       WHERE l.major = ? AND l.is_published = 1
-      ORDER BY y.id, s.id, l.id
     `;
-    const [rows] = await db.query(sql, [major]);
+    const params = [major];
+    if (year_id) {
+      sql += " AND y.id = ?";
+      params.push(year_id);
+    }
+    sql += " ORDER BY y.id, s.id, l.id";
+    const [rows] = await db.query(sql, params);
     res.json(rows);
   } catch (err) {
     console.error("❌ /api/lessons/by-major error:", err.message);
@@ -423,19 +758,26 @@ app.get("/api/lessons/by-major/:major", async (req, res) => {
 
 // GET lessons filtered by year/semester
 app.get("/api/lessons/filter", async (req, res) => {
-  const { year_id, semester_id, major } = req.query;
+  const { year_id, semester_id, major, include_unpublished } = req.query;
 
   let sql = `
     SELECT l.id, l.title, l.description, 
-           c.name AS category, 
-           s.name AS semester,
-           l.level, l.hours, l.credit, l.color, l.\`option\`, l.major
+           c.name AS category, c.id AS category_id,
+           s.name AS semester, s.id AS semester_id,
+           y.name AS year, y.id AS year_id,
+           l.level, l.hours, l.credit, l.rating, l.students,
+           l.color, l.\`option\`, l.major, l.is_published
     FROM lessons l
     LEFT JOIN categories c ON c.id = l.category_id
     LEFT JOIN semesters s ON s.id = l.semester_id
+    LEFT JOIN years y ON y.id = s.year_id
     WHERE 1=1
   `;
   const params = [];
+
+  if (include_unpublished !== "1") {
+    sql += " AND l.is_published = 1";
+  }
 
   if (semester_id) {
     sql += " AND l.semester_id = ?";
@@ -450,7 +792,7 @@ app.get("/api/lessons/filter", async (req, res) => {
     params.push(major);
   }
 
-  sql += " ORDER BY s.id, l.id";
+  sql += " ORDER BY y.id, s.id, l.id";
 
   try {
     const [rows] = await db.query(sql, params);
@@ -474,6 +816,7 @@ app.post("/api/lessons", async (req, res) => {
     color,
     option,
     major,
+    is_published,
   } = req.body;
 
   if (!title || title.trim().length < 3) {
@@ -488,8 +831,8 @@ app.post("/api/lessons", async (req, res) => {
   try {
     const [result] = await db.query(
       `INSERT INTO lessons 
-       (title, description, category_id, semester_id, level, hours, credit, color, \`option\`, major) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (title, description, category_id, semester_id, level, hours, credit, color, \`option\`, major, is_published) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         title.trim(),
         description || null,
@@ -501,6 +844,7 @@ app.post("/api/lessons", async (req, res) => {
         color || "#6366f1",
         option || null,
         major || "ITE",
+        is_published === false || is_published === 0 ? 0 : 1,
       ],
     );
 
@@ -508,10 +852,12 @@ app.post("/api/lessons", async (req, res) => {
       `SELECT l.id, l.title, l.description, 
               c.name AS category, 
               s.name AS semester,
-              l.level, l.hours, l.credit, l.color, l.\`option\`, l.major
+              y.name AS year, y.id AS year_id,
+              l.level, l.hours, l.credit, l.color, l.\`option\`, l.major, l.is_published
        FROM lessons l
        LEFT JOIN categories c ON c.id = l.category_id
        LEFT JOIN semesters s ON s.id = l.semester_id
+       LEFT JOIN years y ON y.id = s.year_id
        WHERE l.id = ?`,
       [result.insertId],
     );
@@ -541,13 +887,15 @@ app.put("/api/lessons/:id", async (req, res) => {
     color,
     option,
     major,
+    is_published,
   } = req.body;
 
   try {
     const [result] = await db.query(
       `UPDATE lessons SET 
         title = ?, description = ?, category_id = ?, semester_id = ?,
-        level = ?, hours = ?, credit = ?, color = ?, \`option\` = ?, major = ?
+        level = ?, hours = ?, credit = ?, color = ?, \`option\` = ?, major = ?,
+        is_published = ?
        WHERE id = ?`,
       [
         title.trim(),
@@ -560,6 +908,7 @@ app.put("/api/lessons/:id", async (req, res) => {
         color || null,
         option || null,
         major || null,
+        is_published === false || is_published === 0 ? 0 : 1,
         req.params.id,
       ],
     );
@@ -1038,6 +1387,7 @@ app.listen(PORT, () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);
   console.log(`📡 API URL: http://localhost:${PORT}/api`);
   console.log(`📖 API Documentation: http://localhost:${PORT}/api/health`);
+  ensureStudentYearColumns();
 
   // Debug check for API key
   if (!process.env.ANTHROPIC_API_KEY) {
