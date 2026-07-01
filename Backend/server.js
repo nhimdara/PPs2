@@ -1382,8 +1382,8 @@ app.use((err, req, res, next) => {
 // ===================================================================
 // START SERVER
 // ===================================================================
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
+const PORT = process.env.PORT || 5001;
+const server = app.listen(PORT, () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);
   console.log(`📡 API URL: http://localhost:${PORT}/api`);
   console.log(`📖 API Documentation: http://localhost:${PORT}/api/health`);
@@ -1398,4 +1398,19 @@ app.listen(PORT, () => {
   } else {
     console.log("✅ Anthropic API key is configured");
   }
+});
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    console.error(
+      `❌ Port ${PORT} is already in use. Stop the running backend first, or set a different PORT in Backend/.env.`,
+    );
+    console.error(
+      `   PowerShell: Get-NetTCPConnection -LocalPort ${PORT} -State Listen | Select-Object OwningProcess`,
+    );
+    process.exit(1);
+  }
+
+  console.error("❌ Server failed to start:", err.message);
+  process.exit(1);
 });

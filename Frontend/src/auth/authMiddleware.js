@@ -3,7 +3,7 @@ const USERS_KEY = "learnflow_users";
 const SESSION_KEY = "learnflow_session";
 const USER_MAJOR_KEY = "learnflow_user_major";
 
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = "http://localhost:5001/api";
 
 // ── Hardcoded admin ──
 const ADMIN_ACCOUNT = {

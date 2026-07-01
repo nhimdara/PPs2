@@ -25,7 +25,7 @@ import VideoModal from "./video/VideoModal";
 import VideoPlaylistModal from "./video/VideoPlaylistModal";
 
 // ─── API ────────────────────────────────────────────────────
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = "http://localhost:5001/api";
 
 async function fetchLessons(major, academicYear) {
   const params = new URLSearchParams();
@@ -811,7 +811,7 @@ const LessonsPage = () => {
         </p>
         <p className="text-gray-400 text-sm">
           Make sure your backend is running on{" "}
-          <code>http://localhost:5000</code>
+          <code>http://localhost:5001</code>
         </p>
         <button
           onClick={() => {

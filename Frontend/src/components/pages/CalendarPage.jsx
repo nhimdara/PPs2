@@ -10,7 +10,7 @@ import {
 import lessonBanner from "./../assets/image/lessonpage.jpeg";
 
 // ─── API ─────────────────────────────────────────────────────
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = "http://localhost:5001/api";
 
 async function fetchLessonsByMajor(major) {
   const res = await fetch(`${API_BASE}/lessons/by-major/${major}`);

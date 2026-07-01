@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import logo from "./../assets/image/logo.png";
 
-const API = "http://localhost:5000";
+const API = "http://localhost:5001";
 const API_BASE = `${API}/api`;
 const MAJORS = ["ITE", "IT", "Mathematics"];
 const LEVELS = ["Beginner", "Intermediate", "Advanced"];
