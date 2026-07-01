@@ -66,7 +66,7 @@ const AuthModal = ({ isOpen, onClose, isLogin, setIsLogin, onAuthSuccess }) => {
 
       if (isLogin) {
         // Login: use localStorage middleware (works with both admin and DB users)
-        result = loginMiddleware(formData.email.trim(), formData.password);
+        result = await loginMiddleware(formData.email.trim(), formData.password);
       } else {
         // Register: hit the backend API first, then sync localStorage
         try {
@@ -87,7 +87,7 @@ const AuthModal = ({ isOpen, onClose, isLogin, setIsLogin, onAuthSuccess }) => {
             setIsLoading(false);
             return;
           }
-        } catch (_networkErr) {
+        } catch {
           // API unreachable — fall through to localStorage-only
         }
         // Always sync to localStorage session

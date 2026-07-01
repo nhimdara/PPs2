@@ -10,7 +10,6 @@ import {
 
 import {
   getSession,
-  loginMiddleware,
   logoutMiddleware,
   updateSessionMajor,
 } from "./auth/authMiddleware";

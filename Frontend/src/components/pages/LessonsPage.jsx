@@ -27,11 +27,15 @@ import VideoPlaylistModal from "./video/VideoPlaylistModal";
 // ─── API ────────────────────────────────────────────────────
 const API_BASE = "http://localhost:5000/api";
 
-async function fetchLessons(major) {
-  // If a major is provided, fetch only that major's lessons
-  const lessonsUrl = major
-    ? `${API_BASE}/lessons/by-major/${encodeURIComponent(major)}`
-    : `${API_BASE}/lessons`;
+async function fetchLessons(major, academicYear) {
+  const params = new URLSearchParams();
+  if (major) params.set("major", major);
+  if (academicYear) params.set("year_id", academicYear);
+
+  const lessonsUrl =
+    params.size > 0
+      ? `${API_BASE}/lessons/filter?${params.toString()}`
+      : `${API_BASE}/lessons`;
 
   const [lessonsRes, videosRes] = await Promise.all([
     fetch(lessonsUrl),
@@ -613,6 +617,7 @@ const SemesterSection = ({
   label,
   items,
   styleIndex,
+  major,
   searchTerm,
   selectedCategory,
   selectedLevel,
@@ -649,7 +654,7 @@ const SemesterSection = ({
           </div>
           <div className="text-left">
             <p className="text-white/70 text-xs font-semibold uppercase">
-              ITE Programme
+              {major || "Programme"}
             </p>
             <h2 className="text-white text-xl font-bold">
               Year {yearNum} — Semester {semNum}
@@ -722,13 +727,24 @@ const LessonsPage = () => {
     }
   })();
 
+  const userAcademicYear = (() => {
+    try {
+      const sess = JSON.parse(
+        localStorage.getItem("learnflow_session") || "{}",
+      );
+      return sess.academicYear || sess.academic_year || null;
+    } catch {
+      return null;
+    }
+  })();
+
   // ── Fetch lessons + videos from API (filtered by major) ──
   useEffect(() => {
-    fetchLessons(userMajor)
+    fetchLessons(userMajor, userAcademicYear)
       .then((data) => setLessons(data))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [userMajor]);
+  }, [userMajor, userAcademicYear]);
   // ─────────────────────────────────────────────────────────
 
   const categories = ["All", ...new Set(lessons.map((l) => l.category))];
@@ -967,6 +983,7 @@ const LessonsPage = () => {
             label={sem.label}
             items={sem.items}
             styleIndex={idx}
+            major={userMajor}
             searchTerm={searchTerm}
             selectedCategory={selectedCategory}
             selectedLevel={selectedLevel}

@@ -1,29 +1,26 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { Link } from "react-router-dom";
 import logo from "../../assets/image/logo.png";
 import banner from "../../assets/image/banner.jpg";
 import { loginMiddleware } from "../../../auth/authMiddleware";
 
 const LoginPage = ({ onAuthSuccess }) => {
-  const navigate = useNavigate();
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(
+    () => localStorage.getItem("remembered_email") || "",
+  );
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [errors, setErrors] = useState({});
   const [isLoading, setIsLoading] = useState(false);
   const [shake, setShake] = useState(false);
-  const [rememberMe, setRememberMe] = useState(false);
+  const [rememberMe, setRememberMe] = useState(
+    () => !!localStorage.getItem("remembered_email"),
+  );
   const [emailFocused, setEmailFocused] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
   const [mousePosition, setMousePosition] = useState({ x: 0, y: 0 });
 
   useEffect(() => {
-    const savedEmail = localStorage.getItem("remembered_email");
-    if (savedEmail) {
-      setEmail(savedEmail);
-      setRememberMe(true);
-    }
-
     const handleMouseMove = (e) => {
       setMousePosition({ x: e.clientX, y: e.clientY });
     };
@@ -55,7 +52,7 @@ const LoginPage = ({ onAuthSuccess }) => {
     }
 
     // ── Auth middleware: checks admin + all registered clients ──
-    const result = loginMiddleware(email.trim(), password);
+    const result = await loginMiddleware(email.trim(), password);
 
     setIsLoading(false);
 

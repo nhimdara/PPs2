@@ -83,15 +83,57 @@ export function getSession() {
 }
 
 function saveSession(user) {
-  const { password, ...safe } = user;
+  const safe = { ...user };
+  delete safe.password;
+  const normalizedRole = safe.role === "student" ? "client" : safe.role;
   const session = {
     ...safe,
+    role: normalizedRole,
+    dbRole: safe.role,
     token: btoa(safe.email + ":" + Date.now()),
     loginAt: new Date().toISOString(),
   };
 
   localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   return session;
+}
+
+async function loginWithDatabase(email, password) {
+  const response = await fetch(`${API_BASE}/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { success: false, error: data.error || "Invalid email or password." };
+  }
+
+  const user = data.user || {};
+  const session = saveSession({
+    ...user,
+    needsMajorSelect: user.needsMajorSelect,
+  });
+
+  const needsMajorSelect =
+    session.role !== "admin" && !session.major && session.needsMajorSelect;
+  let redirect = "/home";
+  if (session.role === "admin") redirect = "/admin/dashboard";
+  if (session.role === "teacher") {
+    redirect = needsMajorSelect ? "/select-major" : "/teacher/dashboard";
+  }
+  if (session.role === "client") {
+    redirect = needsMajorSelect ? "/select-major" : "/home";
+  }
+
+  return {
+    success: true,
+    user: session,
+    role: session.role,
+    major: session.major || null,
+    needsMajorSelect,
+    redirect,
+  };
 }
 
 export function clearSession() {
@@ -150,13 +192,30 @@ export async function updateSessionMajor(major) {
 }
 
 // ── LOGIN ─────────────────────────────────────────────────────
-export function loginMiddleware(email, password) {
+export async function loginMiddleware(email, password) {
   if (!email || !password) {
     return { success: false, error: "Please enter your email and password." };
   }
 
   const user = findUser(email);
-  if (!user || user.password !== password) {
+  if (!user) {
+    try {
+      return await loginWithDatabase(email.toLowerCase().trim(), password);
+    } catch {
+      return { success: false, error: "Invalid email or password." };
+    }
+  }
+
+  if (user.password !== password) {
+    try {
+      const databaseResult = await loginWithDatabase(
+        email.toLowerCase().trim(),
+        password,
+      );
+      if (databaseResult.success) return databaseResult;
+    } catch {
+      // Database login is a fallback for accounts not present in localStorage.
+    }
     return { success: false, error: "Invalid email or password." };
   }
 
